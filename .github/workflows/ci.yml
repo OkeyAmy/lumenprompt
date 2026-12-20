@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  soroban-contracts:
+    name: Soroban Contract Tests & WASM Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      - name: Run Soroban unit tests
+        run: cargo test --manifest-path stellar/Cargo.toml
+      - name: Build WASM release target
+        run: cargo build --manifest-path stellar/Cargo.toml --target wasm32v1-none --release
+
+  nextjs-web:
+    name: Next.js Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build Next.js app
+        run: npm run build
