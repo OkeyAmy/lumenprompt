@@ -1,4 +1,5 @@
 import {
+  Account,
   Address,
   Contract,
   TransactionBuilder,
@@ -241,7 +242,7 @@ export async function fetchPromptsOnChain(
     const contract = new Contract(contractId);
     const dummySource =
       "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7";
-    const account = await server.getAccount(dummySource);
+    const account = new Account(dummySource, "0");
 
     const tx = new TransactionBuilder(account, {
       fee: "100",
