@@ -3,6 +3,9 @@
 import { useEffect, useState } from "react";
 import { Users, Code, ImageIcon, Zap } from "lucide-react";
 
+const easeInOutCubic = (t: number) =>
+	t < 0.5 ? 4 * t * t * t : (t - 1) * (2 * t - 2) * (2 * t - 2) + 1;
+
 export default function StatsCounter() {
 	const [counts, setCounts] = useState({
 		users: 0,
@@ -28,7 +31,7 @@ export default function StatsCounter() {
 		const timer = setInterval(() => {
 			step++;
 
-			const progress = Math.easeInOutCubic(step / steps);
+			const progress = easeInOutCubic(step / steps);
 
 			setCounts({
 				users: Math.floor(progress * targets.users),
@@ -44,10 +47,6 @@ export default function StatsCounter() {
 
 		return () => clearInterval(timer);
 	}, []);
-
-	// Easing function
-	Math.easeInOutCubic = (t) =>
-		t < 0.5 ? 4 * t * t * t : (t - 1) * (2 * t - 2) * (2 * t - 2) + 1;
 
 	return (
 		<section className="py-12 bg-black">
