@@ -26,6 +26,15 @@ export interface OnChainPrompt {
   asset: string | null;
   listed: boolean;
   salesCount: number;
+  version: number;
+}
+
+export interface OnChainPromptRevision {
+  version: number;
+  metadataUri: string;
+  title: string;
+  category: string;
+  updatedAt: number;
 }
 
 export interface SorobanTxResult {
@@ -276,6 +285,85 @@ export async function fetchPromptsOnChain(
       asset: item.asset ? String(item.asset) : null,
       listed: Boolean(item.listed),
       salesCount: Number(item.sales_count ?? 0),
+      version: Number(item.version ?? 1),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function updatePromptOnChain(params: {
+  owner: string;
+  promptId: number;
+  metadataUri: string;
+  title: string;
+  category: string;
+  isDemoMode: boolean;
+}): Promise<SorobanTxResult> {
+  const contractId = getMarketplaceContractId();
+  if (params.isDemoMode || !contractId) {
+    return submitSorobanOperation({
+      sourceAddress: params.owner,
+      operation: {} as xdr.Operation,
+      isDemoMode: true,
+    });
+  }
+
+  const contract = new Contract(contractId);
+  const operation = contract.call(
+    "update_prompt",
+    new Address(params.owner).toScVal(),
+    nativeToScVal(BigInt(params.promptId), { type: "u64" }),
+    nativeToScVal(params.metadataUri, { type: "string" }),
+    nativeToScVal(params.title, { type: "string" }),
+    nativeToScVal(params.category, { type: "string" })
+  );
+
+  return submitSorobanOperation({
+    sourceAddress: params.owner,
+    operation,
+    isDemoMode: false,
+  });
+}
+
+export async function fetchPromptRevisionsOnChain(
+  promptId: number
+): Promise<OnChainPromptRevision[]> {
+  const contractId = getMarketplaceContractId();
+  if (!contractId) return [];
+
+  try {
+    const network = getActiveNetwork();
+    const server = getRpcServer(network);
+    const contract = new Contract(contractId);
+    const dummySource =
+      "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7";
+    const account = await server.getAccount(dummySource);
+
+    const tx = new TransactionBuilder(account, {
+      fee: "100",
+      networkPassphrase: network.networkPassphrase,
+    })
+      .addOperation(
+        contract.call(
+          "get_prompt_revisions",
+          nativeToScVal(BigInt(promptId), { type: "u64" })
+        )
+      )
+      .setTimeout(30)
+      .build();
+
+    const sim = await server.simulateTransaction(tx);
+    if (!rpc.Api.isSimulationSuccess(sim) || !sim.result?.retval) return [];
+    const decoded = scValToNative(sim.result.retval);
+    if (!Array.isArray(decoded)) return [];
+
+    return decoded.map((rev: Record<string, unknown>) => ({
+      version: Number(rev.version ?? 1),
+      metadataUri: String(rev.metadata_uri ?? ""),
+      title: String(rev.title ?? ""),
+      category: String(rev.category ?? ""),
+      updatedAt: Number(rev.updated_at ?? 0),
     }));
   } catch {
     return [];

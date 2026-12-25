@@ -79,6 +79,7 @@ fn test_create_get_and_list_prompts() {
     assert_eq!(p1.title, String::from_str(&env, "Rust Soroban Auditor"));
     assert!(!p1.listed);
     assert_eq!(p1.sales_count, 0);
+    assert_eq!(p1.version, 1);
 
     // Pagination checks
     let page1 = client.list_prompts(&1, &2);
@@ -219,4 +220,140 @@ fn test_error_conditions() {
     // Unlist works and prevents subsequent buy
     client.unlist_prompt(&creator, &id);
     assert!(client.try_buy_prompt(&stranger, &id).is_err());
+}
+
+#[test]
+fn test_update_prompt_versioning_and_revisions() {
+    let (env, client, _admin, _fee_collector, asset_id) = setup_marketplace();
+    let creator = Address::generate(&env);
+    let buyer = Address::generate(&env);
+    let stranger = Address::generate(&env);
+
+    let sac_admin = StellarAssetClient::new(&env, &asset_id);
+    sac_admin.mint(&buyer, &500_000_000);
+
+    let id = client.create_prompt(
+        &creator,
+        &String::from_str(&env, "ipfs://QmV1"),
+        &String::from_str(&env, "Auditor v1"),
+        &String::from_str(&env, "Programming"),
+    );
+    assert_eq!(client.get_prompt(&id).version, 1);
+    assert_eq!(client.get_prompt_revisions(&id).len(), 1);
+
+    // Non-owner cannot update
+    assert_eq!(
+        client.try_update_prompt(
+            &stranger,
+            &id,
+            &String::from_str(&env, "ipfs://QmV2"),
+            &String::from_str(&env, "Auditor v2"),
+            &String::from_str(&env, "Security"),
+        ),
+        Err(Ok(MarketplaceError::Unauthorized))
+    );
+
+    // Empty fields rejected
+    assert_eq!(
+        client.try_update_prompt(
+            &creator,
+            &id,
+            &String::from_str(&env, ""),
+            &String::from_str(&env, "Auditor v2"),
+            &String::from_str(&env, "Security"),
+        ),
+        Err(Ok(MarketplaceError::EmptyField))
+    );
+
+    // Owner updates unlisted prompt -> version 2 + PromptUpdatedEvent + revision appended
+    let v2 = client.update_prompt(
+        &creator,
+        &id,
+        &String::from_str(&env, "ipfs://QmV2"),
+        &String::from_str(&env, "Auditor v2"),
+        &String::from_str(&env, "Security"),
+    );
+    assert_eq!(v2, 2);
+    assert!(!env.events().all().is_empty());
+
+    let updated = client.get_prompt(&id);
+    assert_eq!(updated.version, 2);
+    assert_eq!(updated.metadata_uri, String::from_str(&env, "ipfs://QmV2"));
+    assert_eq!(updated.title, String::from_str(&env, "Auditor v2"));
+    assert_eq!(updated.category, String::from_str(&env, "Security"));
+}
+
+#[test]
+fn test_update_prompt_disallowed_while_listed_and_post_sale_owner() {
+    let (env, client, _admin, _fee_collector, asset_id) = setup_marketplace();
+    let creator = Address::generate(&env);
+    let buyer = Address::generate(&env);
+
+    let sac_admin = StellarAssetClient::new(&env, &asset_id);
+    sac_admin.mint(&buyer, &500_000_000);
+
+    let id = client.create_prompt(
+        &creator,
+        &String::from_str(&env, "ipfs://QmInit"),
+        &String::from_str(&env, "Initial Title"),
+        &String::from_str(&env, "Programming"),
+    );
+
+    client.list_prompt(&creator, &id, &100_000_000, &asset_id);
+
+    // Updating an active listing must fail with CannotUpdateListedPrompt
+    assert_eq!(
+        client.try_update_prompt(
+            &creator,
+            &id,
+            &String::from_str(&env, "ipfs://QmBaitSwitch"),
+            &String::from_str(&env, "Changed Title"),
+            &String::from_str(&env, "Programming"),
+        ),
+        Err(Ok(MarketplaceError::CannotUpdateListedPrompt))
+    );
+
+    // Unlist allows update again
+    client.unlist_prompt(&creator, &id);
+    assert_eq!(
+        client.update_prompt(
+            &creator,
+            &id,
+            &String::from_str(&env, "ipfs://QmV2"),
+            &String::from_str(&env, "Refined Title"),
+            &String::from_str(&env, "Programming"),
+        ),
+        2
+    );
+
+    // Relist and sell to buyer; new owner (buyer) can update while creator cannot
+    client.list_prompt(&creator, &id, &100_000_000, &asset_id);
+    client.buy_prompt(&buyer, &id);
+
+    assert_eq!(
+        client.try_update_prompt(
+            &creator,
+            &id,
+            &String::from_str(&env, "ipfs://QmV3Fail"),
+            &String::from_str(&env, "Old Owner Attempt"),
+            &String::from_str(&env, "Programming"),
+        ),
+        Err(Ok(MarketplaceError::Unauthorized))
+    );
+
+    assert_eq!(
+        client.update_prompt(
+            &buyer,
+            &id,
+            &String::from_str(&env, "ipfs://QmV3"),
+            &String::from_str(&env, "Buyer Refined v3"),
+            &String::from_str(&env, "Marketing"),
+        ),
+        3
+    );
+    let revisions = client.get_prompt_revisions(&id);
+    assert_eq!(revisions.len(), 3);
+    assert_eq!(revisions.get(0).unwrap().version, 1);
+    assert_eq!(revisions.get(1).unwrap().version, 2);
+    assert_eq!(revisions.get(2).unwrap().version, 3);
 }

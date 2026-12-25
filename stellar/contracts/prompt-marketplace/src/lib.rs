@@ -23,6 +23,7 @@ pub enum MarketplaceError {
     NotListed = 8,
     CannotBuyOwnPrompt = 9,
     MissingAsset = 10,
+    CannotUpdateListedPrompt = 11,
 }
 
 #[contracttype]
@@ -47,6 +48,17 @@ pub struct PromptRecord {
     pub asset: Option<Address>,
     pub listed: bool,
     pub sales_count: u32,
+    pub version: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PromptRevision {
+    pub version: u32,
+    pub metadata_uri: String,
+    pub title: String,
+    pub category: String,
+    pub updated_at: u64,
 }
 
 #[contractevent]
@@ -89,11 +101,24 @@ pub struct PromptSoldEvent {
     pub asset: Address,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PromptUpdatedEvent {
+    #[topic]
+    pub prompt_id: u64,
+    pub owner: Address,
+    pub version: u32,
+    pub metadata_uri: String,
+    pub title: String,
+    pub category: String,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
     Config,
     Prompt(u64),
+    PromptRevisions(u64),
 }
 
 #[contract]
@@ -179,18 +204,20 @@ impl PromptMarketplaceContract {
             id: prompt_id,
             creator: creator.clone(),
             owner: creator.clone(),
-            metadata_uri,
+            metadata_uri: metadata_uri.clone(),
             title: title.clone(),
             category: category.clone(),
             price_stroops: 0,
             asset: None,
             listed: false,
             sales_count: 0,
+            version: 1,
         };
 
         env.storage()
             .persistent()
             .set(&DataKey::Prompt(prompt_id), &record);
+        Self::append_revision(&env, prompt_id, 1, metadata_uri, title.clone(), category.clone());
 
         PromptCreatedEvent {
             prompt_id,
@@ -201,6 +228,58 @@ impl PromptMarketplaceContract {
         .publish(&env);
 
         Ok(prompt_id)
+    }
+
+    /// Update an owned, unlisted prompt's metadata and increment its version.
+    pub fn update_prompt(
+        env: Env,
+        owner: Address,
+        prompt_id: u64,
+        metadata_uri: String,
+        title: String,
+        category: String,
+    ) -> Result<u32, MarketplaceError> {
+        owner.require_auth();
+        if metadata_uri.len() == 0 || title.len() == 0 || category.len() == 0 {
+            return Err(MarketplaceError::EmptyField);
+        }
+
+        let mut prompt = Self::read_prompt(&env, prompt_id)?;
+        if prompt.owner != owner {
+            return Err(MarketplaceError::Unauthorized);
+        }
+        if prompt.listed {
+            return Err(MarketplaceError::CannotUpdateListedPrompt);
+        }
+
+        let next_version = prompt.version.saturating_add(1);
+        prompt.metadata_uri = metadata_uri.clone();
+        prompt.title = title.clone();
+        prompt.category = category.clone();
+        prompt.version = next_version;
+        env.storage()
+            .persistent()
+            .set(&DataKey::Prompt(prompt_id), &prompt);
+        Self::append_revision(
+            &env,
+            prompt_id,
+            next_version,
+            metadata_uri.clone(),
+            title.clone(),
+            category.clone(),
+        );
+
+        PromptUpdatedEvent {
+            prompt_id,
+            owner,
+            version: next_version,
+            metadata_uri,
+            title,
+            category,
+        }
+        .publish(&env);
+
+        Ok(next_version)
     }
 
     /// List an owned prompt for sale at `price_stroops` denominated in a SEP-41 `asset`
@@ -364,6 +443,19 @@ impl PromptMarketplaceContract {
         results
     }
 
+    /// Fetch the ordered revision history for a prompt by ID.
+    pub fn get_prompt_revisions(
+        env: Env,
+        prompt_id: u64,
+    ) -> Result<Vec<PromptRevision>, MarketplaceError> {
+        let _ = Self::read_prompt(&env, prompt_id)?;
+        Ok(env
+            .storage()
+            .persistent()
+            .get(&DataKey::PromptRevisions(prompt_id))
+            .unwrap_or_else(|| Vec::new(&env)))
+    }
+
     fn read_config(env: &Env) -> Result<MarketplaceConfig, MarketplaceError> {
         env.storage()
             .instance()
@@ -376,6 +468,30 @@ impl PromptMarketplaceContract {
             .persistent()
             .get(&DataKey::Prompt(prompt_id))
             .ok_or(MarketplaceError::PromptNotFound)
+    }
+
+    fn append_revision(
+        env: &Env,
+        prompt_id: u64,
+        version: u32,
+        metadata_uri: String,
+        title: String,
+        category: String,
+    ) {
+        let key = DataKey::PromptRevisions(prompt_id);
+        let mut history: Vec<PromptRevision> = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| Vec::new(env));
+        history.push_back(PromptRevision {
+            version,
+            metadata_uri,
+            title,
+            category,
+            updated_at: env.ledger().timestamp(),
+        });
+        env.storage().persistent().set(&key, &history);
     }
 }
 
