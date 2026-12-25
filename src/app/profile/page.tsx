@@ -1,5 +1,6 @@
 "use client";
 
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Navigation } from "@/components/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,13 +13,118 @@ import {
   Wallet,
   History,
   Settings,
+  RefreshCw,
+  AlertCircle,
 } from "lucide-react";
 import { useStellarWallet } from "@/components/StellarProvider";
-import { formatStellarAddress, getAccountExplorerUrl } from "@/lib/stellar";
+import {
+  fetchMarketplaceEvents,
+  filterWalletMarketplaceEvents,
+  formatMarketplaceAmount,
+  formatStellarAddress,
+  getAccountExplorerUrl,
+  getContractExplorerUrl,
+  getMarketplaceContractId,
+  getTxExplorerUrl,
+  type MarketplaceActivityEvent,
+} from "@/lib/stellar";
+
+function describeActivityRow(
+  event: MarketplaceActivityEvent,
+  walletAddress: string | null
+): {
+  badgeLabel: string;
+  badgeClass: string;
+  headline: string;
+  amountLabel: string | null;
+} {
+  const me = (walletAddress ?? "").toUpperCase();
+  if (event.type === "PromptCreated") {
+    return {
+      badgeLabel: "Minted",
+      badgeClass: "bg-indigo-600/20 text-indigo-300 border-indigo-500/40",
+      headline: event.title
+        ? `Minted "${event.title}" (#${event.promptId})`
+        : `Minted Prompt #${event.promptId}`,
+      amountLabel: null,
+    };
+  }
+  if (event.type === "PromptListed") {
+    return {
+      badgeLabel: "Listed",
+      badgeClass: "bg-sky-600/20 text-sky-300 border-sky-500/40",
+      headline: `Listed Prompt #${event.promptId} for sale`,
+      amountLabel:
+        event.priceStroops !== undefined
+          ? formatMarketplaceAmount(event.priceStroops, event.assetSymbol)
+          : null,
+    };
+  }
+  if (event.type === "PromptUnlisted") {
+    return {
+      badgeLabel: "Unlisted",
+      badgeClass: "bg-zinc-700/40 text-zinc-300 border-zinc-600/40",
+      headline: `Unlisted Prompt #${event.promptId}`,
+      amountLabel: null,
+    };
+  }
+  const isBuyer = event.buyer?.toUpperCase() === me;
+  const isSeller = event.seller?.toUpperCase() === me;
+  const badgeLabel = isBuyer ? "Purchased" : isSeller ? "Sold" : "Sale";
+  const badgeClass = isBuyer
+    ? "bg-emerald-600/20 text-emerald-300 border-emerald-500/40"
+    : "bg-amber-600/20 text-amber-300 border-amber-500/40";
+  const counterparty = isBuyer
+    ? event.seller
+      ? ` from ${formatStellarAddress(event.seller)}`
+      : ""
+    : event.buyer
+      ? ` to ${formatStellarAddress(event.buyer)}`
+      : "";
+  return {
+    badgeLabel,
+    badgeClass,
+    headline: `${badgeLabel} Prompt #${event.promptId}${counterparty}`,
+    amountLabel:
+      event.priceStroops !== undefined
+        ? formatMarketplaceAmount(event.priceStroops, event.assetSymbol)
+        : null,
+  };
+}
 
 export default function ProfilePage() {
-  const { address, balanceXlm, network, isConnected, connect } =
+  const { address, balanceXlm, network, isConnected, isDemoMode, connect } =
     useStellarWallet();
+  const contractId = getMarketplaceContractId();
+
+  const [events, setEvents] = useState<MarketplaceActivityEvent[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const loadEvents = useCallback(async () => {
+    if (!contractId || isDemoMode || !isConnected) {
+      setEvents([]);
+      return;
+    }
+    setLoading(true);
+    try {
+      const fetched = await fetchMarketplaceEvents(50, {
+        contractId,
+        network,
+      });
+      setEvents(fetched);
+    } finally {
+      setLoading(false);
+    }
+  }, [contractId, isDemoMode, isConnected, network]);
+
+  useEffect(() => {
+    void loadEvents();
+  }, [loadEvents]);
+
+  const walletActivity = useMemo(
+    () => filterWalletMarketplaceEvents(events, address),
+    [events, address]
+  );
 
   return (
     <div className="min-h-screen bg-gray-950 text-foreground flex flex-col">
@@ -31,9 +137,16 @@ export default function ProfilePage() {
               <AvatarFallback>PH</AvatarFallback>
             </Avatar>
             <div className="flex-1">
-              <h1 className="text-3xl font-bold">
-                {address ? formatStellarAddress(address) : "Creator.xlm"}
-              </h1>
+              <div className="flex flex-wrap items-center gap-3">
+                <h1 className="text-3xl font-bold">
+                  {address ? formatStellarAddress(address) : "Creator.xlm"}
+                </h1>
+                {isDemoMode && (
+                  <Badge variant="outline" className="border-amber-500/50 text-amber-300">
+                    Demo Sandbox
+                  </Badge>
+                )}
+              </div>
               <p className="text-muted-foreground">
                 Stellar Soroban Prompt Creator
               </p>
@@ -56,37 +169,121 @@ export default function ProfilePage() {
             <TabsContent value="activity" className="mt-6">
               <div className="grid gap-6">
                 <Card>
-                  <CardHeader>
+                  <CardHeader className="flex flex-row items-center justify-between space-y-0">
                     <CardTitle className="flex items-center gap-2">
                       <History className="h-5 w-5" />
-                      Recent Activity
+                      On-Chain Soroban Activity
                     </CardTitle>
+                    {isConnected && !isDemoMode && Boolean(contractId) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={loading}
+                        onClick={() => void loadEvents()}
+                      >
+                        <RefreshCw
+                          className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`}
+                        />
+                        Refresh
+                      </Button>
+                    )}
                   </CardHeader>
                   <CardContent>
-                    <div className="space-y-4">
-                      <div className="flex justify-between items-center py-2 border-b">
-                        <div>
-                          <p className="font-medium">
-                            Purchased &ldquo;SEO Content Optimizer&rdquo;
-                          </p>
-                          <p className="text-sm text-muted-foreground">
-                            2 days ago • Settled on Stellar
-                          </p>
-                        </div>
-                        <Badge>18 XLM</Badge>
+                    {!isConnected ? (
+                      <div className="rounded-lg border border-gray-800 bg-gray-900/60 p-6 text-center space-y-3">
+                        <AlertCircle className="mx-auto h-8 w-8 text-muted-foreground" />
+                        <p className="font-medium">
+                          Connect your Stellar wallet to inspect on-chain marketplace activity
+                        </p>
+                        <p className="text-sm text-muted-foreground">
+                          Connect Freighter to query Soroban RPC events for your account.
+                        </p>
+                        <Button onClick={connect}>Connect Wallet</Button>
                       </div>
-                      <div className="flex justify-between items-center py-2 border-b">
-                        <div>
-                          <p className="font-medium">
-                            Sold &ldquo;Creative Story Generator&rdquo;
-                          </p>
-                          <p className="text-sm text-muted-foreground">
-                            5 days ago • Settled on Stellar
-                          </p>
+                    ) : isDemoMode || !contractId ? (
+                      <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-6 space-y-2">
+                        <div className="flex items-center gap-2 text-amber-300 font-medium">
+                          <AlertCircle className="h-4 w-4" />
+                          <span>
+                            {isDemoMode
+                              ? "Demo Mode Active — Sandbox State"
+                              : "Marketplace Contract ID Not Configured"}
+                          </span>
                         </div>
-                        <Badge>25 XLM</Badge>
+                        <p className="text-sm text-muted-foreground">
+                          {isDemoMode
+                            ? "You are browsing with a simulated demo account. Connect a live Freighter wallet and configure NEXT_PUBLIC_PROMPT_MARKETPLACE_CONTRACT_ID to stream live Soroban PromptMarketplaceContract events."
+                            : "Set NEXT_PUBLIC_PROMPT_MARKETPLACE_CONTRACT_ID in your environment to query Soroban RPC getEvents for live PromptCreated, PromptListed, PromptUnlisted, and PromptSold activity."}
+                        </p>
                       </div>
-                    </div>
+                    ) : loading && walletActivity.length === 0 ? (
+                      <div className="py-8 text-center text-sm text-muted-foreground">
+                        Querying Soroban RPC ({network.label}) for marketplace events…
+                      </div>
+                    ) : walletActivity.length === 0 ? (
+                      <div className="rounded-lg border border-gray-800 bg-gray-900/50 p-6 text-center space-y-2">
+                        <p className="font-medium">No on-chain marketplace events found yet</p>
+                        <p className="text-sm text-muted-foreground">
+                          Mint, list, or purchase a prompt on{" "}
+                          <a
+                            href={getContractExplorerUrl(contractId, network)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="underline hover:text-foreground"
+                          >
+                            {formatStellarAddress(contractId)}
+                          </a>{" "}
+                          to see verified Soroban events here.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {walletActivity.map((event) => {
+                          const row = describeActivityRow(event, address);
+                          const timeLabel = event.ledgerClosedAt
+                            ? new Date(event.ledgerClosedAt).toLocaleString()
+                            : `Ledger #${event.ledger}`;
+                          return (
+                            <div
+                              key={event.id}
+                              className="flex flex-wrap justify-between items-center gap-4 py-3 border-b border-gray-800 last:border-b-0"
+                            >
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Badge
+                                    variant="outline"
+                                    className={row.badgeClass}
+                                  >
+                                    {row.badgeLabel}
+                                  </Badge>
+                                  <p className="font-medium">{row.headline}</p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                                  <span>{timeLabel}</span>
+                                  <span>•</span>
+                                  <span>Ledger #{event.ledger}</span>
+                                  {event.txHash && (
+                                    <>
+                                      <span>•</span>
+                                      <a
+                                        href={getTxExplorerUrl(event.txHash, network)}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 text-sky-400 hover:underline"
+                                      >
+                                        Stellar Expert
+                                        <ExternalLink className="h-3.5 w-3.5" />
+                                      </a>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              {row.amountLabel && <Badge>{row.amountLabel}</Badge>}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </CardContent>
                 </Card>
               </div>
